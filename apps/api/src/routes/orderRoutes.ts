@@ -7,7 +7,7 @@ import { prisma } from "../config/prisma.js";
 import { authMiddleware } from "../middlewares/auth.js";
 import { appUsageRateLimit } from "../middlewares/rateLimit.js";
 import { sanitizeErpOrderErrorMessage, syncErpOrderStatuses } from "../services/erpOrderService.js";
-import { array, first, nullableNumber, number, object, responseRoot, serializeOrderAttempt as serialize, summarizeOrders, text } from "../services/orderStatusProjection.js";
+import { array, erpOrderRecord, first, nullableNumber, number, object, serializeOrderAttempt as serialize, summarizeOrders, text } from "../services/orderStatusProjection.js";
 import { brazilDayRange } from "../utils/dateRange.js";
 
 const router = createAsyncRouter();
@@ -59,7 +59,7 @@ router.get("/orders/:id", async (req, res) => {
     const tenantId = await tenantIdFor(req);
     const order = await prisma.erpOrderSync.findFirst({ where: { id: req.params.id, ...baseWhere(req, tenantId) }, include: { seller: { select: { id: true, name: true } }, statusHistory: { orderBy: { occurredAt: "desc" } }, opportunity: { select: { id: true, title: true, stage: true, value: true, notes: true, client: { select: { id: true, code: true, name: true, fantasyName: true } }, items: { orderBy: { lineNumber: "asc" } } } } } });
     if (!order) return res.status(404).json({ message: "Pedido não encontrado", correlationId });
-    const payload = object(order.payloadSent); const erp = responseRoot(order.lastStatusPayload || order.erpResponse); const erpItems = array(first(erp, ["ITENS", "itens"])).map(object);
+    const payload = object(order.payloadSent); const erp = erpOrderRecord(order); const erpItems = array(first(erp, ["ITENS", "itens"])).map(object);
     const itemByLine = new Map(erpItems.map((item) => [number(first(item, ["ITEM", "item"])), item]));
     const items = order.opportunity.items.map((item) => { const remote = itemByLine.get(item.lineNumber) || {}; return { id: item.id, lineNumber: item.lineNumber, productCode: item.erpProductCode, productClassCode: item.erpProductClassCode, description: item.productNameSnapshot, unit: item.unit, quantities: { ordered: item.quantity, billed: nullableNumber(first(remote, ["QTD_FATURADO"])), shipped: nullableNumber(first(remote, ["QTD_EXPEDIDO"])), cancelled: nullableNumber(first(remote, ["QTD_CANCELADO"])), pending: nullableNumber(first(remote, ["QTD_AEXPEDIR"])) }, values: { unit: item.unitPrice, gross: item.grossTotal, discount: item.discountTotal, net: item.netTotal } }; });
     return res.json({ ...serialize(order), notes: text(first(payload, ["OBS_PEDIDO"])), items, history: order.statusHistory.map((event) => ({ ...event, errorMessage: event.errorMessage ? sanitizeErpOrderErrorMessage(event.errorMessage) : null })), errors: order.syncErrors ? [{ message: sanitizeErpOrderErrorMessage(first(object(array(order.syncErrors)[0]), ["message"]) || "Falha de sincronização"), at: order.statusSyncedAt || order.updatedAt }] : [] });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { serializeOrderAttempt, summarizeOrders } from "./orderStatusProjection.js";
+import { erpOrderRecord, orderStatusGroup, serializeOrderAttempt, summarizeOrders } from "./orderStatusProjection.js";
 
 // Dados fictícios: clientes, oportunidades, números e valores inventados.
 const opportunity = { id: "opp-1", title: "Oportunidade fictícia", stage: "ganho", value: 500, client: { id: "cli-1", code: "C-TESTE", name: "Cliente Fictício", fantasyName: null } };
@@ -72,4 +72,43 @@ test("mutante que conta toda tentativa falha", () => {
   const mutant = countEveryAttempt(items);
   assert.notEqual(mutant.count, real.count); assert.notEqual(mutant.totalValue, real.totalValue);
   assert.equal(real.count, 1); assert.equal(real.totalValue, 500);
+});
+
+// Resposta fictícia no formato real do /orderStatus: o filtro ?pedido= é ignorado e vêm todos os
+// pedidos, só com PEDIDO_ID_IMPORTACAO e SITUACAO_PEDIDO (às vezes com espaços no final).
+const allOrdersResponse = (ownStatus: string, own: Record<string, unknown> = {}) => ({
+  operation: "orderStatus-reconciliation", outcome: "confirmed", matched: true, queryOrder: ["imp-own"],
+  response: { message: "OK", data: [
+    { PEDIDO_ID_IMPORTACAO: "imp-outro-1", SITUACAO_PEDIDO: "CANCELADO", QTD_FATURADO: 99, ITENS: [{ ITEM: 1, QTD_FATURADO: 99 }] },
+    { PEDIDO_ID_IMPORTACAO: "imp-outro-2", SITUACAO_PEDIDO: "FINALIZADO" },
+    { PEDIDO_ID_IMPORTACAO: "imp-own", SITUACAO_PEDIDO: ownStatus, ...own },
+  ] },
+});
+
+test("lê o registro do próprio pedido, não o primeiro da resposta com todos os pedidos", () => {
+  const item = serializeOrderAttempt(attempt("own", "sent", { lastStatusPayload: allOrdersResponse("ACEITO    ", { QTD_FATURADO: 3 }) }));
+  assert.equal(item.operationalStatus, "ACEITO");
+  assert.equal(item.statusGroup, "processing");
+  assert.equal(item.quantities.billed, 3);
+});
+
+test("pedido ausente da resposta não herda situação nem quantidades de outro pedido", () => {
+  const lastStatusPayload = { response: { data: [{ PEDIDO_ID_IMPORTACAO: "imp-outro-1", SITUACAO_PEDIDO: "CANCELADO", QTD_FATURADO: 99 }] } };
+  const item = serializeOrderAttempt(attempt("own", "sent", { lastStatusPayload }));
+  assert.equal(item.operationalStatus, null);
+  assert.equal(item.statusGroup, "unknown");
+  assert.equal(item.quantities.billed, null);
+});
+
+test("situação gravada com espaços no final é agrupada e exibida sem eles", () => {
+  const item = serializeOrderAttempt(attempt("legacy", "sent", { operationalStatusRaw: "aceito    " }));
+  assert.equal(item.operationalStatus, "ACEITO");
+  assert.equal(item.statusGroup, "processing");
+  assert.equal(orderStatusGroup("sent", "PARCIAL   ", null), "partial");
+});
+
+test("detalhe usa o mesmo registro do pedido para os itens", () => {
+  const record = erpOrderRecord(attempt("own", "sent", { lastStatusPayload: allOrdersResponse("PARCIAL", { ITENS: [{ ITEM: 1, QTD_FATURADO: 2 }] }) }));
+  assert.equal(record.PEDIDO_ID_IMPORTACAO, "imp-own");
+  assert.deepEqual(record.ITENS, [{ ITEM: 1, QTD_FATURADO: 2 }]);
 });

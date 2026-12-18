@@ -2054,3 +2054,37 @@ continuam em `apps/web/src/lib/technicalAssistant.ts`. Fica pendente:
 - **Ideia futura — mixes de sementes** (ex.: mixes de cobertura ou de trigos para silagem): hoje entram só como
   exemplo nas observações da cultura. Um mix teria composição por espécie e dose própria; não entra no catálogo
   atual.
+
+### TD-ERP-ORDER-CURRENT-VALUES — aba Pedidos mostra os valores lançados no CRM, não os atuais do ERP
+
+**Aguardando o fornecedor do UltraFV3.** Depois do envio, o financeiro altera no ERP o preço unitário e às vezes a
+forma de pagamento, a condição e a data de entrega. A aba Pedidos continua mostrando os valores do envio
+(`payloadSent.VALOR_LIQUIDO` e os itens da oportunidade) no card, no "Valor total" do topo e no detalhe; Faturado,
+Expedido, Cancelado e A expedir aparecem "Não informado".
+
+Motivo: o único endpoint de leitura de pedido que o Gest-o usa é o `GET /orderStatus`, e a resposta real traz só
+`PEDIDO_ID_IMPORTACAO` e `SITUACAO_PEDIDO` (sem itens, preço, valor líquido, quantidades, forma, condição ou data
+de entrega). Ele também ignora o filtro `?pedido=` e devolve todos os pedidos. Nenhum outro endpoint do repositório
+(`/partnerTitles`, `/financialProfiles` e cadastros) liga valores a um pedido. Foi pedido ao fornecedor um endpoint
+que, pelo `PEDIDO_ID_IMPORTACAO` ou pelo número, devolva o pedido atual com cabeçalho e itens, e o filtro funcionando.
+
+Plano já mapeado (branch `fix/pedidos-valores-do-erp`, sem commits), para quando houver o endpoint:
+- o pedido passa a mostrar os valores atuais do ERP (card, total do topo, detalhe e itens);
+- o valor lançado continua em `payloadSent` (nunca alterado) e aparece como "Valor lançado no CRM", com o aviso
+  "Ajustado no ERP" e a diferença quando forem diferentes;
+- as quantidades por item (faturada, expedida, cancelada, a expedir) saem do ERP;
+- valores atuais guardados sem migration (registro do pedido em JSON, mantido quando a consulta não acha o
+  pedido) ou, se preferido, em colunas próprias para somar no banco (decidir com o formato real da resposta);
+- script com simulação e `--apply` para preencher os pedidos antigos já ajustados.
+
+Fora deste plano: o ganho efetivo (Dashboard, metas, relatórios, curva ABC, valor estimado do cliente) usa o
+valor da oportunidade, e o PDF do pedido usa `payloadSent`. Levar o valor do ERP para essas métricas e para o
+futuro módulo de bônus é uma decisão separada.
+
+### TD-ERP-ORDER-STATUS-PAYLOAD-SIZE — `lastStatusPayload` guarda a resposta inteira do `/orderStatus`
+
+Como o `/orderStatus` devolve todos os pedidos, cada consulta grava em `ErpOrderSync.lastStatusPayload` de **cada**
+pedido a resposta inteira (cerca de 126 registros hoje, crescendo com o número de pedidos). Não há dado pessoal
+(só identificador de importação e situação), mas o espaço cresce de forma quadrática. Avaliar guardar só o registro
+do pedido (`findErpOrderRecord`) mais a auditoria da consulta (`outcome`, `matched`, `queryOrder`, `correlationId`).
+A leitura da tela já usa só o registro do pedido.
