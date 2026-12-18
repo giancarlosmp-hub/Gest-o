@@ -1,9 +1,9 @@
-import { sanitizeErpOrderErrorMessage } from "./erpOrderService.js";
+import { findErpOrderRecord, sanitizeErpOrderErrorMessage } from "./erpOrderService.js";
 
 export function orderStatusGroup(sync: string, operational: string | null, fulfillment: string | null) {
   if (sync === "error") return "error";
   if (sync === "pending") return "pending";
-  const raw = (operational || "").toUpperCase();
+  const raw = statusText(operational) || "";
   if (raw === "CANCELADO" || fulfillment === "cancelado") return "cancelled";
   if (raw === "FINALIZADO" || fulfillment === "entregue") return "finished";
   if (raw === "PARCIAL" || fulfillment === "parcial") return "partial";
@@ -22,6 +22,26 @@ export const responseRoot = (value: unknown): Record<string, unknown> => {
   const root = object(value); const nested = root.response ?? root.data ?? root.result ?? root.pedido ?? root.order;
   return nested === undefined ? root : responseRoot(nested);
 };
+// O ERP manda situação com espaços no final ("ACEITO    ").
+export const statusText = (value: unknown) => text(value)?.toUpperCase() ?? null;
+
+/**
+ * Registro deste pedido numa resposta do ERP. O `/orderStatus` devolve todos os pedidos: com
+ * identificador na resposta, vale só o registro do pedido (nada, se ele não estiver lá); sem
+ * identificador nenhum, segue a leitura antiga da raiz.
+ */
+const orderRecord = (value: unknown, order: any): Record<string, unknown> => {
+  const { record, identified } = findErpOrderRecord(value, {
+    pedidoIdImportacao: order.pedidoIdImportacao, numPedido: order.numPedido, erpOrderId: order.erpOrderId, erpOrderNumber: order.erpOrderNumber,
+  });
+  return identified ? record ?? {} : responseRoot(value);
+};
+
+/** Registro do pedido na última consulta de status; sem ele, o da resposta do envio. */
+export const erpOrderRecord = (order: any) => {
+  const statusPayload = orderRecord(order.lastStatusPayload, order);
+  return Object.keys(statusPayload).length ? statusPayload : orderRecord(order.erpResponse, order);
+};
 
 const REJECTION_MESSAGE_MAX_LENGTH = 160;
 export const rejectionMessage = (syncErrors: unknown) => {
@@ -30,14 +50,13 @@ export const rejectionMessage = (syncErrors: unknown) => {
 };
 
 export const serializeOrderAttempt = (order: any) => {
-  const payload = object(order.payloadSent); const erp = responseRoot(order.erpResponse); const statusPayload = responseRoot(order.lastStatusPayload);
-  const source = Object.keys(statusPayload).length ? statusPayload : erp;
+  const payload = object(order.payloadSent); const source = erpOrderRecord(order);
   // Tentativa recusada não é pedido: a situação e as quantidades vindas do ERP não são exibidas.
   const rejected = order.status === "error";
   const ordered = number(first(source, ["QTD_PEDIDO"]) ?? first(payload, ["QTD_PEDIDO"]));
   const billed = rejected ? null : nullableNumber(first(source, ["QTD_FATURADO"])); const shipped = rejected ? null : nullableNumber(first(source, ["QTD_EXPEDIDO"]));
   const cancelled = rejected ? null : nullableNumber(first(source, ["QTD_CANCELADO"])); const pending = rejected ? null : nullableNumber(first(source, ["QTD_AEXPEDIR"]));
-  const operational = rejected ? null : order.operationalStatusRaw || text(first(source, ["SITUACAO_PEDIDO", "situacao", "status"]));
+  const operational = rejected ? null : statusText(order.operationalStatusRaw) || statusText(first(source, ["SITUACAO_PEDIDO", "situacao", "status"]));
   const fulfillmentStatus = rejected ? null : order.orderStatus;
   return {
     id: order.id, internalNumber: order.numPedido, erpOrderId: order.erpOrderId, erpOrderNumber: order.erpOrderNumber,
