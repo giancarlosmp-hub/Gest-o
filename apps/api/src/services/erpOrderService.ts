@@ -528,7 +528,19 @@ const normalizeOrderStatus = (
   return null;
 };
 
-export const extractOperationalStatus = (payload: unknown): string | null => {
+/**
+ * Situação na resposta do POST /orders. Se a resposta traz identificador de pedido, vale só o registro
+ * do pedido enviado (`expected`); sem identificador nenhum, segue a leitura antiga (primeiro registro
+ * com situação).
+ */
+export const extractOperationalStatus = (payload: unknown, expected?: ErpOrderRecordExpected): string | null => {
+  if (expected) {
+    const { record, identified } = findErpOrderRecord(payload, expected);
+    if (identified) {
+      const value = record ? pickFirstString(record, ["SITUACAO_PEDIDO", "situacaoPedido", "status", "STATUS", "situacao", "SITUACAO"]) : "";
+      return value ? value.toUpperCase().slice(0, 80) : null;
+    }
+  }
   const records = collectReconciliationRecords(payload);
   for (const record of records) {
     const value = pickFirstString(record, ["SITUACAO_PEDIDO", "situacaoPedido", "status", "STATUS", "situacao", "SITUACAO"]);
@@ -1664,7 +1676,7 @@ async function createErpOrderFromOpportunityUnsafe(
     }
     const erpInternalOrderId = extractErpOrderNumber(erpResponse) || null;
     const erpOrderNumber = getDirectProtocolValue(erpResponse, ["NUM_PEDIDO", "numPedido"]) || numPedido;
-    const operationalStatusRaw = extractOperationalStatus(erpResponse);
+    const operationalStatusRaw = extractOperationalStatus(erpResponse, { pedidoIdImportacao, numPedido, erpOrderId: erpInternalOrderId, erpOrderNumber });
     const operationalOrderStatus = normalizeOperationalOrderStatus(operationalStatusRaw);
     const responseOrderStatus = erpResponse && typeof erpResponse === "object" ? normalizeOrderStatus(erpResponse as Record<string, unknown>) : null;
     const updated = await prisma.erpOrderSync.update({
@@ -1861,19 +1873,41 @@ const collectReconciliationRecords = (payload: unknown) => {
   return records;
 };
 
+const RECONCILIATION_ERP_ORDER_ID_KEYS = ["PEDIDO_ID", "pedidoId", "ID_PEDIDO", "idPedido"];
+
+export type ErpOrderRecordExpected = { pedidoIdImportacao: string; numPedido?: string | null; erpOrderId?: string | null; erpOrderNumber?: string | null };
+
+const isExpectedOrderRecord = (record: Record<string, unknown>, expected: ErpOrderRecordExpected) => {
+  const importId = pickFirstString(record, RECONCILIATION_IMPORT_ID_KEYS);
+  const numPedido = pickFirstString(record, RECONCILIATION_ORDER_NUMBER_KEYS);
+  const erpOrderId = pickFirstString(record, RECONCILIATION_ERP_ORDER_ID_KEYS);
+  return importId === expected.pedidoIdImportacao
+    || Boolean(expected.erpOrderId && erpOrderId === expected.erpOrderId)
+    || Boolean((expected.erpOrderNumber || expected.numPedido) && numPedido === (expected.erpOrderNumber || expected.numPedido));
+};
+
+const hasOrderIdentifier = (record: Record<string, unknown>) =>
+  Boolean(pickFirstString(record, [...RECONCILIATION_IMPORT_ID_KEYS, ...RECONCILIATION_ORDER_NUMBER_KEYS, ...RECONCILIATION_ERP_ORDER_ID_KEYS]));
+
+/**
+ * Registro do pedido numa resposta do UltraFV3. O `/orderStatus` ignora o filtro `?pedido=` e devolve
+ * todos os pedidos: vale só o registro identificado (`PEDIDO_ID_IMPORTACAO`, `PEDIDO_ID` ou número),
+ * nunca o primeiro. `identified` diz se a resposta traz algum identificador; sem nenhum, quem chama
+ * decide se mantém a leitura antiga.
+ */
+export function findErpOrderRecord(payload: unknown, expected: ErpOrderRecordExpected) {
+  const records = collectReconciliationRecords(payload);
+  return {
+    record: records.find((record) => isExpectedOrderRecord(record, expected)) ?? null,
+    identified: records.some(hasOrderIdentifier),
+  };
+}
+
 export function extractMatchedOperationalStatus(
   payload: unknown,
-  expected: { pedidoIdImportacao: string; numPedido?: string | null; erpOrderId?: string | null; erpOrderNumber?: string | null },
+  expected: ErpOrderRecordExpected,
 ): string | null {
-  const records = collectReconciliationRecords(payload);
-  const matching = records.find((record) => {
-    const importId = pickFirstString(record, RECONCILIATION_IMPORT_ID_KEYS);
-    const numPedido = pickFirstString(record, RECONCILIATION_ORDER_NUMBER_KEYS);
-    const erpOrderId = pickFirstString(record, ["PEDIDO_ID", "pedidoId", "ID_PEDIDO", "idPedido"]);
-    return importId === expected.pedidoIdImportacao
-      || Boolean(expected.erpOrderId && erpOrderId === expected.erpOrderId)
-      || Boolean((expected.erpOrderNumber || expected.numPedido) && numPedido === (expected.erpOrderNumber || expected.numPedido));
-  });
+  const matching = findErpOrderRecord(payload, expected).record;
   if (!matching) return null;
   const value = pickFirstString(matching, ["SITUACAO_PEDIDO", "situacaoPedido", "situacao", "SITUACAO", "status", "STATUS"]);
   return value ? value.toUpperCase().slice(0, 80) : null;
@@ -1882,17 +1916,9 @@ export function extractMatchedOperationalStatus(
 /** Classifies only an exact, identifier-bound UltraFV3 result. Empty/unmatched results are never proof of non-creation. */
 export function classifyUltraFv3OrderLookup(
   payload: unknown,
-  expected: { pedidoIdImportacao: string; numPedido?: string | null; erpOrderId?: string | null; erpOrderNumber?: string | null },
+  expected: ErpOrderRecordExpected,
 ): { outcome: ErpOrderReconciliationOutcome; matched: boolean; erpOrderNumber: string | null; orderStatus: ErpOrderFulfillmentStatus | null } {
-  const records = collectReconciliationRecords(payload);
-  const matching = records.find((record) => {
-    const importId = pickFirstString(record, RECONCILIATION_IMPORT_ID_KEYS);
-    const numPedido = pickFirstString(record, RECONCILIATION_ORDER_NUMBER_KEYS);
-    const erpOrderId = pickFirstString(record, ["PEDIDO_ID", "pedidoId", "ID_PEDIDO", "idPedido"]);
-    return importId === expected.pedidoIdImportacao
-      || Boolean(expected.erpOrderId && erpOrderId === expected.erpOrderId)
-      || Boolean((expected.erpOrderNumber || expected.numPedido) && numPedido === (expected.erpOrderNumber || expected.numPedido));
-  });
+  const matching = findErpOrderRecord(payload, expected).record;
   if (!matching) return { outcome: "unknown", matched: false, erpOrderNumber: null, orderStatus: null };
 
   const statusText = pickFirstString(matching, ["status", "STATUS", "situacao", "SITUACAO", "resultado", "RESULTADO"]).toLowerCase();

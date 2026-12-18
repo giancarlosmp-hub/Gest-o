@@ -18,6 +18,20 @@ assert.equal(classifyUltraFv3OrderLookup({ PEDIDO_ID_IMPORTACAO: expected.pedido
 assert.equal(normalizeOperationalOrderStatus("ESTADO_NOVO"), "UNKNOWN");
 assert.equal(classifyUltraFv3OrderLookup({ PEDIDO_ID: "erp-7", SITUACAO_PEDIDO: "FINALIZADO" }, { ...expected, erpOrderId: "erp-7" }).matched, true);
 assert.equal(classifyUltraFv3OrderLookup({ NUM_PEDIDO: "900118", SITUACAO_PEDIDO: "FINALIZADO" }, { ...expected, erpOrderNumber: "900118" }).matched, true);
+// /orderStatus real (dados fictícios): filtro ignorado, todos os pedidos, situação com espaços no final.
+const allOrders = { message: "OK", data: [
+  { PEDIDO_ID_IMPORTACAO: "other-1", SITUACAO_PEDIDO: "CANCELADO" },
+  { PEDIDO_ID_IMPORTACAO: expected.pedidoIdImportacao, SITUACAO_PEDIDO: "ACEITO    " },
+  { PEDIDO_ID_IMPORTACAO: "other-2", SITUACAO_PEDIDO: "FINALIZADO" },
+] };
+assert.equal(extractMatchedOperationalStatus(allOrders, expected), "ACEITO", "registro do pedido, sem espaços, mesmo fora da primeira posição");
+assert.equal(classifyUltraFv3OrderLookup(allOrders, expected).orderStatus, "pendente");
+assert.equal(normalizeOperationalOrderStatus("ACEITO    "), "ACEITO");
+// Resposta do POST /orders: com identificador, só o registro do pedido enviado; sem nenhum, leitura antiga.
+assert.equal(extractOperationalStatus(allOrders, expected), "ACEITO");
+assert.equal(extractOperationalStatus({ data: [{ PEDIDO_ID_IMPORTACAO: "other-1", SITUACAO_PEDIDO: "CANCELADO" }] }, expected), null);
+assert.equal(extractOperationalStatus({ SITUACAO_PEDIDO: "DIGITADO" }, expected), "DIGITADO");
+assert.equal(extractOperationalStatus({ PEDIDO_ID: "erp-9", NUM_PEDIDO: "42", SITUACAO_PEDIDO: "DIGITADO" }, { ...expected, erpOrderId: "erp-9" }), "DIGITADO");
 assert.doesNotMatch(sanitizeErpOrderErrorMessage("token=secret password=hunter2 CPF 123.456.789-00"), /secret|hunter2|456[.]789/);
 
 // A projeção por pedido saiu da rota para orderStatusProjection.ts; as asserções leem os dois.
